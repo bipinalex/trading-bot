@@ -1,6 +1,6 @@
-# TradingView MCP Bridge
+# TradingView Strategy Host
 
-Personal AI assistant for your TradingView Desktop charts. Connects Claude Code to your locally running TradingView app via Chrome DevTools Protocol for AI-assisted chart analysis, Pine Script development, and workflow automation.
+Personal AI assistant framework for TradingView Desktop charts. This repository provides a platform bridge to TradingView plus a pluggable strategy runtime so multiple strategies can run on the same normalized market facts.
 
 > [!WARNING]
 > **This tool is not affiliated with, endorsed by, or associated with TradingView Inc.** It interacts with your locally running TradingView Desktop application via Chrome DevTools Protocol. Review the [Disclaimer](#disclaimer) before use.
@@ -41,7 +41,13 @@ Specifically it investigates:
 - Whether natural language is an effective interface for chart navigation and Pine Script development
 - The failure modes of LLM agents operating in real-time data environments
 
-This is not a trading bot. It is an interface layer that makes a trading application legible to an LLM agent, allowing researchers and developers to study human-AI collaboration in financial workflows.
+This is not a trading bot. It is a strategy host architecture:
+
+- platform layer for TradingView chart interaction and data capture
+- strategy runtime layer for stage-based lifecycle evaluation
+- strategy module layer for pluggable, testable strategy logic
+
+The same indicator and market fact pipeline can power multiple strategies without changing bridge or scheduler plumbing.
 
 See [RESEARCH.md](RESEARCH.md) for open questions, findings, and related work.
 
@@ -68,11 +74,213 @@ Gives your AI assistant eyes and hands on your own chart:
 - **CLI access** — every MCP tool is also a `tv` CLI command, pipe-friendly with JSON output
 - **Launch TradingView** — auto-detect and launch with debug mode from any platform
 
+## Strategy Host Architecture
+
+The codebase is organized into three layers:
+
+1. Platform layer
+   - TradingView connectivity and data collection
+   - symbol/timeframe and timestamp normalization
+   - no strategy-specific rules
+2. Strategy runtime layer
+   - strategy registry and lifecycle orchestration
+   - state persistence between stage evaluations
+   - normalized decision output
+3. Strategy module layer
+   - stage-by-stage rule implementations
+   - strategy input declarations and triggers
+   - isolated tests and fixtures
+
+Data flow:
+
+```text
+TradingView / MCP / CLI
+  ↓
+normalized snapshot
+  ↓
+strategy runtime
+  ↓
+selected strategy module
+  ↓
+standardized decision output
+```
+
+Current strategy host surfaces:
+
+- Runtime: `src/core/runtime/strategy-runtime.js`, `src/core/runtime/strategy-registry.js`, `src/core/runtime/snapshot-store.js`
+- Market adapters: `src/core/market/chart-data-adapter.js`, `src/core/market/snapshot-normalizer.js`
+- TradingView integration client: `src/integrations/tradingview/client.js`
+- Strategy modules: `src/strategies/*`
+
+Example strategy contract:
+
+```ts
+interface StrategyModule {
+  id: string;
+  name: string;
+  stages: Array<'PREMARKET_CONTEXT' | 'ORB_VALIDATION' | 'EXECUTION_CHECK'>;
+
+  buildContext(input: NormalizedSnapshot): Promise<StrategyContext>;
+
+  evaluate(input: {
+    stage: string;
+    snapshot: NormalizedSnapshot;
+    priorState?: StrategyState;
+  }): Promise<StrategyDecision>;
+
+  backtest?: {
+    loadHistoricalInputs(input: {
+      tradeDate: string;
+      provider: HistoricalDataProvider;
+    }): Promise<{
+      premarketSnapshot: NormalizedSnapshot;
+      executionSnapshot?: NormalizedSnapshot | null;
+      observedDecision?: StrategyDecision | null;
+    } | null>;
+  };
+}
+```
+
+A strategy module folder follows this shape:
+
+```text
+src/strategies/
+  sweep-reclaim-orb/
+    index.js
+    schema.js
+    rules.js
+```
+
+## Workflow Configuration
+
+The scheduled workflow scripts support environment-based configuration so production runs are not tied to hardcoded test values.
+
+Supported environment variables:
+
+- `TV_STRATEGY_ID` (default: `sweep-reclaim-orb`)
+- `TV_LAYOUT_NAME` (default: `claude_use_only`)
+- `TV_CONTEXT_SYMBOL` (default: `ES1!`)
+- `TV_EXECUTION_SYMBOL` (default: `SPY`)
+- `TV_PREMARKET_TIMEFRAME` (default: `5`)
+- `TV_EXECUTION_TIMEFRAME` (default: `1`)
+- `TV_ALERT_TOPIC` (default: `spy-bot`)
+- `TV_TIMEZONE` (default: `America/New_York`)
+- `TV_PREMARKET_EVAL_TIME` (default: `09:00:00`)
+- `TV_EXECUTION_EVAL_TIME` (default: `09:48:00`)
+
+Both workflow scripts also accept `--date YYYY-MM-DD` for deterministic reruns.
+
+On Windows Task Scheduler, task times are interpreted in machine local time.
+Use `scripts/register_scheduler_tasks.ps1` parameters to set desired local schedule times.
+
+## End-to-End Workflow
+
+This is the full production workflow, from chart access to alerting.
+
+### 1. Platform startup and connectivity
+
+1. Launch TradingView Desktop with CDP enabled on port 9222.
+2. The CLI/MCP bridge connects through `src/server.js` and `src/cli/index.js`.
+3. Workflow scripts use `TradingViewClient` and `ChartDataAdapter` to read chart facts.
+
+### 2. Premarket context stage (default 09:00 ET)
+
+Script: `scripts/run_premarket_workflow.mjs`
+
+1. Switches to configured layout (default `claude_use_only`).
+2. Pulls ES context bars and SPY bars.
+3. Normalizes timestamps and derives session levels.
+4. Builds ES context facts (sweep, bias, reclaim/rejection).
+5. Runs strategy stage `PREMARKET_CONTEXT` through `StrategyRuntime`.
+6. Writes snapshot to `outputs/<trade_date>/premarket_0900_SPY_ES1_snapshot.json`.
+
+Output purpose:
+- Save thesis and context before the open.
+- Carry strategy state into later stages.
+
+### 3. Execution check stage (default 09:48 ET)
+
+Script: `scripts/run_948_workflow.mjs`
+
+1. Loads premarket snapshot for the same trade date.
+2. Pulls first 2m confirmation inputs from SPY (`tv data first2m`).
+3. Runs strategy stage `EXECUTION_CHECK` through `StrategyRuntime`.
+4. Writes snapshot to `outputs/<trade_date>/execution_0948_check_SPY_ES1_snapshot.json`.
+
+Output purpose:
+- Record execution readiness, grading, side, and blocker state.
+- Produce a normalized decision payload for downstream actions.
+
+### 4. Alert integration
+
+1. Execution script calls alert send only if strategy confirms entry.
+2. Alert path uses `tv alert bias` (`src/cli/commands/alerts.js` -> `src/core/alerts.js`).
+3. All send/skip events are logged to `logs/bias-alerts/YYYY-MM-DD/events.jsonl`.
+
+Behavior:
+- Confirmed setup: sends ntfy message to configured topic.
+- Not confirmed: records skip reason and does not send.
+
+### 5. Scheduling
+
+Script: `scripts/register_scheduler_tasks.ps1`
+
+1. Registers two Windows tasks (premarket and execution).
+2. Runs workflow PowerShell wrappers:
+- `scripts/run_premarket_workflow.ps1`
+- `scripts/run_948_workflow.ps1`
+3. Uses machine local time; ET semantics are handled in workflow timestamp logic.
+
+### 6. Testing and verification
+
+Testing is strategy-backtesting-first in this repo.
+
+1. Strategy backtesting across archived daily outputs:
+- `npm run backtest -- --strategy sweep-reclaim-orb --from YYYY-MM-DD --to YYYY-MM-DD`
+2. Strategy backtesting from external historical APIs (no local snapshot dependency):
+- `npm run backtest -- --strategy sweep-reclaim-orb --source http --http-base-url https://your-history-service --from YYYY-MM-DD --to YYYY-MM-DD`
+- Default HTTP endpoints expected by the runner:
+  - `{baseUrl}/snapshot/{date}/premarket`
+  - `{baseUrl}/snapshot/{date}/execution`
+- You can override endpoint shapes with:
+  - `--http-premarket-template "{baseUrl}/custom/premarket/{date}"`
+  - `--http-execution-template "{baseUrl}/custom/execution/{date}"`
+3. Deterministic workflow replay (to generate or refresh backtest inputs):
+- `node scripts/run_premarket_workflow.mjs --date YYYY-MM-DD`
+- `node scripts/run_948_workflow.mjs --date YYYY-MM-DD`
+4. Validate generated files and logs:
+- `outputs/YYYY-MM-DD/*.json`
+- `logs/bias-alerts/YYYY-MM-DD/events.jsonl`
+5. Optional guardrail tests (runtime + CLI behavior):
+- `npm run test:unit`
+- `npm run test:e2e`
+- `npm run test:backtest`
+
+Note:
+- Backtest input loading now lives inside each strategy module via `backtest.loadHistoricalInputs(...)`, so each strategy can connect directly to different historical sources without changing the shared runner.
+
+### 7. Strategy host architecture in practice
+
+1. Platform layer gathers facts only.
+2. Runtime layer handles stage orchestration and state persistence.
+3. Strategy module decides interpretation and action.
+
+This separation means adding a new strategy should only require a new module under `src/strategies` plus registration.
+
+### 8. Re-run and recovery workflow
+
+1. Optional cleanup: delete `outputs/<trade_date>`.
+2. Re-run premarket with date override:
+- `node scripts/run_premarket_workflow.mjs --date YYYY-MM-DD`
+3. Re-run execution with date override:
+- `node scripts/run_948_workflow.mjs --date YYYY-MM-DD`
+4. Inspect outputs and alert logs for deterministic replay/debugging.
+
 ## Install with Claude Code
 
 Paste this into Claude Code and it will handle the rest:
 
-> Install the TradingView MCP server. Clone https://github.com/tradesdontlie/tradingview-mcp.git, run npm install, add it to my MCP config at ~/.claude/.mcp.json, and launch TradingView with the debug port. Then verify the connection with tv_health_check.
+> Install the TradingView MCP server. Clone https://github.com/bipinalex/trading-bot.git, run npm install, add it to my MCP config at ~/.claude/.mcp.json, and launch TradingView with the debug port. Then verify the connection with tv_health_check.
 
 Or follow the manual steps below.
 
@@ -81,8 +289,8 @@ Or follow the manual steps below.
 ### 1. Install
 
 ```bash
-git clone https://github.com/tradesdontlie/tradingview-mcp.git
-cd tradingview-mcp
+git clone https://github.com/bipinalex/trading-bot.git
+cd trading-bot
 npm install
 ```
 
@@ -122,13 +330,13 @@ Add to your Claude Code MCP config (`~/.claude/.mcp.json` or project `.mcp.json`
   "mcpServers": {
     "tradingview": {
       "command": "node",
-      "args": ["/path/to/tradingview-mcp/src/server.js"]
+      "args": ["/path/to/trading-bot/src/server.js"]
     }
   }
 }
 ```
 
-Replace `/path/to/tradingview-mcp` with your actual path.
+Replace /path/to/trading-bot with your actual path.
 
 ### 4. Verify
 

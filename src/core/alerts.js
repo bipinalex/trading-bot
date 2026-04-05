@@ -2,6 +2,41 @@
  * Core alert logic.
  */
 import { evaluate, evaluateAsync, getClient } from '../connection.js';
+import { appendFile, mkdir, readFile } from 'fs/promises';
+import path from 'path';
+
+function normalizeTopic(topic) {
+  const t = String(topic || '').trim();
+  if (!t) throw new Error('ntfy topic is required.');
+  return t.replace(/^\/+/, '');
+}
+
+function buildBiasMessage(payload) {
+  const side = payload?.decision?.side;
+  const entry = payload?.execution_snapshot?.spy_execution?.orb_high;
+  if (side !== 'LONG' && side !== 'SHORT') return null;
+  if (typeof entry !== 'number' || Number.isNaN(entry)) return null;
+  return `SPY bias to ${side.toLowerCase()} with entry at ORB high ${entry}`;
+}
+
+function isBiasConfirmed(payload) {
+  const decision = payload?.decision || {};
+  const exec = payload?.execution_snapshot?.spy_execution || {};
+  const validSide = decision.side === 'LONG' || decision.side === 'SHORT';
+  return !!(validSide && decision.entry_ready === true && exec.has_2m_confirmation === true);
+}
+
+async function writeBiasLog(entry) {
+  const now = new Date();
+  const yyyy = now.getUTCFullYear();
+  const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(now.getUTCDate()).padStart(2, '0');
+  const logDir = path.join(process.cwd(), 'logs', 'bias-alerts', `${yyyy}-${mm}-${dd}`);
+  const logFile = path.join(logDir, 'events.jsonl');
+  await mkdir(logDir, { recursive: true });
+  await appendFile(logFile, `${JSON.stringify(entry)}\n`, 'utf8');
+  return logFile;
+}
 
 export async function create({ condition, price, message }) {
   const opened = await evaluate(`
@@ -120,4 +155,92 @@ export async function deleteAlerts({ delete_all }) {
     return { success: true, note: 'Alert deletion requires manual confirmation in the context menu.', context_menu_opened: result?.context_menu_opened || false, source: 'dom_fallback' };
   }
   throw new Error('Individual alert deletion not yet supported. Use delete_all: true.');
+}
+
+export async function sendBiasNtfy({ snapshot_path, topic = 'spy-bot' }) {
+  if (!snapshot_path) {
+    throw new Error('snapshot_path is required.');
+  }
+
+  const raw = await readFile(snapshot_path, 'utf8');
+  const payload = JSON.parse(raw);
+  const cleanTopic = normalizeTopic(topic);
+
+  if (!isBiasConfirmed(payload)) {
+    const logFile = await writeBiasLog({
+      ts: new Date().toISOString(),
+      sent: false,
+      reason: 'Bias is not confirmed; alert not sent.',
+      topic: cleanTopic,
+      snapshot_path,
+      decision: payload?.decision || null,
+    });
+    return {
+      success: true,
+      sent: false,
+      reason: 'Bias is not confirmed; alert not sent.',
+      topic: cleanTopic,
+      snapshot_path,
+      log_file: logFile,
+    };
+  }
+
+  const message = buildBiasMessage(payload);
+  if (!message) {
+    const logFile = await writeBiasLog({
+      ts: new Date().toISOString(),
+      sent: false,
+      reason: 'Could not build clean bias message from snapshot.',
+      topic: cleanTopic,
+      snapshot_path,
+      decision: payload?.decision || null,
+    });
+    return {
+      success: true,
+      sent: false,
+      reason: 'Could not build clean bias message from snapshot.',
+      topic: cleanTopic,
+      snapshot_path,
+      log_file: logFile,
+    };
+  }
+
+  const endpoint = `https://ntfy.sh/${encodeURIComponent(cleanTopic)}`;
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Title': 'SPY Bias Alert',
+      'Tags': 'rotating_light,chart_with_upwards_trend',
+    },
+    body: message,
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`ntfy request failed (${response.status}): ${text}`);
+  }
+
+  const result = await response.json().catch(() => ({}));
+  const logFile = await writeBiasLog({
+    ts: new Date().toISOString(),
+    sent: true,
+    topic: cleanTopic,
+    message,
+    snapshot_path,
+    ntfy_id: result.id || null,
+    ntfy_time: result.time || null,
+    decision: payload?.decision || null,
+  });
+  return {
+    success: true,
+    sent: true,
+    topic: cleanTopic,
+    message,
+    snapshot_path,
+    ntfy_id: result.id || null,
+    ntfy_time: result.time || null,
+    log_file: logFile,
+  };
 }

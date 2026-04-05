@@ -1,0 +1,20 @@
+{
+  "symbol": "SPY",
+  "timestamp": "2026-04-04T09:48:00-04:00",
+  "grade": "IGNORE",
+  "side": "LONG",
+  "should_alert": false,
+  "entry_ready": false,
+  "reason": "2m confirmation not evaluated due to missing required bar",
+  "context_source": "ES1!",
+  "execution_source": "SPY",
+  "entry_type": "SWEEP_RECLAIM",
+  "trigger_level": 642.2,
+  "entry_price": 643.0,
+  "invalidation": 641.85,
+  "target": null,
+  "quality_flags": ["es_downside_sweep", "bullish_premarket_bias", "15m_reclaim_confirmed"],
+  "blocking_factors": [],
+  "decision_basis": "DATA_LIMITATION",
+  "next_state": "AWAITING_2M_CONFIRM"
+}

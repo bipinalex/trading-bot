@@ -14,3 +14,21 @@ export * as batch from './batch.js';
 export * as watchlist from './watchlist.js';
 export * as indicators from './indicators.js';
 export * as ui from './ui.js';
+export { StrategyRuntime } from './runtime/strategy-runtime.js';
+export { StrategyRegistry } from './runtime/strategy-registry.js';
+export { SnapshotStore } from './runtime/snapshot-store.js';
+export { DecisionEngine } from './runtime/decision-engine.js';
+export { getWorkflowConfig } from './runtime/workflow-config.js';
+export { normalizeDecision, DEFAULT_DECISION } from './decisions/decision-schema.js';
+export { ChartDataAdapter } from './market/chart-data-adapter.js';
+export {
+  createOutputsHistoricalDataProvider,
+  createHttpHistoricalDataProvider,
+} from './backtest/historical-data-provider.js';
+export {
+	etParts,
+	etDateToday,
+	buildEtTimestamp,
+	previousDate,
+	deriveSpyLevels,
+} from './market/snapshot-normalizer.js';

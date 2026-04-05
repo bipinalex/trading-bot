@@ -15,7 +15,7 @@ export async function click({ by, value }) {
       else if (by === 'text') {
         var candidates = document.querySelectorAll('button, a, [role="button"], [role="menuitem"], [role="tab"]');
         for (var i = 0; i < candidates.length; i++) {
-          var text = candidates[i].textContent.trim();
+          var text = (candidates[i].textContent || '').trim();
           if (text === value || text.toLowerCase() === value.toLowerCase()) { el = candidates[i]; break; }
         }
       } else if (by === 'class-contains') el = document.querySelector('[class*="' + value.replace(/"/g, '\\\\"') + '"]');
@@ -157,7 +157,88 @@ export async function layoutSwitch({ name }) {
   `);
 
   if (dismissed) await new Promise(r => setTimeout(r, 1000));
-  return { success: true, layout: result.name || name, layout_id: result.id, source: result.source, action: 'switched', unsaved_dialog_dismissed: dismissed };
+
+  const targetName = (result.name || name || '').trim();
+  const waitForVisibleLayout = async (expectedName, timeoutMs) => {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      const visible = await evaluate(`
+        (function() {
+          var expected = ${JSON.stringify(targetName.toLowerCase())};
+          var nodes = document.querySelectorAll('button, a, span, div, [role="button"], [role="menuitem"]');
+          for (var i = 0; i < nodes.length; i++) {
+            var text = (nodes[i].textContent || '').trim();
+            if (!text || text.toLowerCase() !== expected) continue;
+            var rect = nodes[i].getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0 && nodes[i].offsetParent !== null) {
+              return { found: true, text: text };
+            }
+          }
+          return { found: false };
+        })()
+      `);
+      if (visible?.found) return visible;
+      await new Promise(r => setTimeout(r, 250));
+    }
+    return { found: false };
+  };
+
+  let visible = await waitForVisibleLayout(targetName, dismissed ? 3000 : 2000);
+  let usedUiFallback = false;
+
+  if (!visible?.found) {
+    const fallback = await evaluate(`
+      (function() {
+        var target = ${JSON.stringify(targetName.toLowerCase())};
+        var manageButtons = document.querySelectorAll('[aria-label="Manage layouts"], [data-name="save-load-menu"]');
+        var manageButton = null;
+        for (var i = 0; i < manageButtons.length; i++) {
+          var rect = manageButtons[i].getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0 && manageButtons[i].offsetParent !== null) {
+            manageButton = manageButtons[i];
+            break;
+          }
+        }
+        if (!manageButton) return { success: false, reason: 'manage_layouts_button_not_found' };
+        manageButton.click();
+
+        var nodes = document.querySelectorAll('a, button, span, div, [role="menuitem"], [role="option"]');
+        for (var j = 0; j < nodes.length; j++) {
+          var text = (nodes[j].textContent || '').trim();
+          if (!text || text.toLowerCase() !== target) continue;
+          var itemRect = nodes[j].getBoundingClientRect();
+          if (itemRect.width > 0 && itemRect.height > 0 && nodes[j].offsetParent !== null) {
+            nodes[j].click();
+            return { success: true, method: 'ui_menu', text: text };
+          }
+        }
+        return { success: false, reason: 'layout_menu_item_not_found' };
+      })()
+    `);
+
+    if (!fallback?.success) {
+      throw new Error('Layout switch command returned success, but TradingView did not activate "' + targetName + '". Fallback failed: ' + (fallback?.reason || 'unknown'));
+    }
+
+    usedUiFallback = true;
+    await new Promise(r => setTimeout(r, 1500));
+    visible = await waitForVisibleLayout(targetName, 5000);
+  }
+
+  if (!visible?.found) {
+    throw new Error('Layout switch command returned success, but the visible TradingView layout did not become "' + targetName + '".');
+  }
+
+  return {
+    success: true,
+    layout: targetName,
+    layout_id: result.id,
+    source: result.source,
+    action: 'switched',
+    unsaved_dialog_dismissed: dismissed,
+    verified_visible_layout: visible.text,
+    used_ui_fallback: usedUiFallback,
+  };
 }
 
 export async function keyboard({ key, modifiers }) {

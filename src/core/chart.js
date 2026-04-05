@@ -6,6 +6,12 @@ import { waitForChartReady } from '../wait.js';
 
 const CHART_API = 'window.TradingViewApi._activeChartWidgetWV.value()';
 
+function normalizeUnixSeconds(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) throw new Error(`Invalid unix timestamp: ${value}`);
+  return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+}
+
 export async function getState() {
   const state = await evaluate(`
     (function() {
@@ -113,6 +119,8 @@ export async function getVisibleRange() {
 }
 
 export async function setVisibleRange({ from, to }) {
+  const fromSec = normalizeUnixSeconds(from);
+  const toSec = normalizeUnixSeconds(to);
   await evaluate(`
     (function() {
       var chart = ${CHART_API};
@@ -124,8 +132,8 @@ export async function setVisibleRange({ from, to }) {
       var fromIdx = startIdx, toIdx = endIdx;
       for (var i = startIdx; i <= endIdx; i++) {
         var v = bars.valueAt(i);
-        if (v && v[0] >= ${from} && fromIdx === startIdx) fromIdx = i;
-        if (v && v[0] <= ${to}) toIdx = i;
+        if (v && v[0] >= ${fromSec} && fromIdx === startIdx) fromIdx = i;
+        if (v && v[0] <= ${toSec}) toIdx = i;
       }
       ts.zoomToBarsRange(fromIdx, toIdx);
     })()
@@ -138,7 +146,7 @@ export async function setVisibleRange({ from, to }) {
       catch(e) { return { from: 0, to: 0, error: e.message }; }
     })()
   `);
-  return { success: true, requested: { from, to }, actual: actual || { from: 0, to: 0 } };
+  return { success: true, requested: { from: fromSec, to: toSec }, actual: actual || { from: 0, to: 0 } };
 }
 
 export async function scrollToDate({ date }) {

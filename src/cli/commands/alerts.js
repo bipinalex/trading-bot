@@ -28,5 +28,21 @@ register('alert', {
       },
       handler: (opts) => core.deleteAlerts({ delete_all: opts.all }),
     }],
+    ['bias', {
+      description: 'Send confirmed SPY bias alert to ntfy (topic: spy-bot by default)',
+      options: {
+        snapshot: { type: 'string', short: 's', description: 'Path to execution snapshot JSON' },
+        topic: { type: 'string', short: 't', description: 'ntfy topic (default: spy-bot)' },
+      },
+      handler: (opts) => {
+        if (!opts.snapshot) {
+          throw new Error('Snapshot path required. Usage: tv alert bias --snapshot outputs/2026-04-02/execution_0948_check_SPY_ES1_snapshot.json');
+        }
+        return core.sendBiasNtfy({
+          snapshot_path: opts.snapshot,
+          topic: opts.topic || 'spy-bot',
+        });
+      },
+    }],
   ]),
 });

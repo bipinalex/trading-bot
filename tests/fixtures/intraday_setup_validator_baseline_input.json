@@ -1,0 +1,86 @@
+{
+  "framework": {
+    "upstream_indicators": [
+      "EMA_21_55_89_200",
+      "ORB_Opening_Range_Breakout_Alerts",
+      "LuxAlgo_Session_Sweeps"
+    ],
+    "source_of_truth": "precomputed_json"
+  },
+  "trade_date": "2026-04-04",
+  "symbol": "SPY",
+  "context_symbol": "ES1!",
+  "execution_symbol": "SPY",
+  "current_evaluation_time": "2026-04-04T09:48:00-04:00",
+  "premarket_snapshot": {
+    "timestamp": "2026-04-04T09:00:00-04:00",
+    "stage": "PREMARKET_CONTEXT",
+    "thesis_ready": true,
+    "candidate_side": "LONG",
+    "entry_type": "SWEEP_RECLAIM",
+    "es_context": {
+      "sweep_detected": true,
+      "sweep_direction": "down",
+      "sweep_level_type": "premarket_low",
+      "sweep_timestamp": "2026-04-04T08:41:00-04:00",
+      "bias": "bullish",
+      "reclaim_detected": true,
+      "rejection_detected": false,
+      "above_15m_ema": true,
+      "below_15m_ema": false,
+      "inside_chop": false,
+      "context_valid": true
+    },
+    "levels": {
+      "premarket_high": 644.1,
+      "premarket_low": 641.8,
+      "overnight_high": 645.0,
+      "overnight_low": 641.2,
+      "planned_trigger_level": 642.2
+    },
+    "notes": {
+      "thesis": "Downside sweep favors bullish reclaim if open confirms.",
+      "quality_flags": ["es_downside_sweep", "bullish_premarket_bias"],
+      "blocking_factors": []
+    }
+  },
+  "execution_snapshot": {
+    "timestamp": "2026-04-04T09:48:00-04:00",
+    "stage": "EXECUTION_CHECK",
+    "sequence_valid": true,
+    "setup_state": "AWAITING_2M_CONFIRM",
+    "spy_execution": {
+      "orb_high": 643.8,
+      "orb_low": 642.2,
+      "orb_width": 1.6,
+      "trigger_level": 642.2,
+      "current_price": 643.0,
+      "validated_15m_close": true,
+      "close_above_trigger": true,
+      "close_below_trigger": false,
+      "requires_2m_confirmation": true,
+      "confirmation_2m": {
+        "bar_start": "09:45:00 ET",
+        "bar_end": "09:47:00 ET",
+        "close": null,
+        "evaluated": false,
+        "result": null
+      },
+      "has_2m_confirmation": false,
+      "execution_valid": true
+    },
+    "risk": {
+      "invalidation": 641.85,
+      "target": null,
+      "room_to_target": true,
+      "blocked_by_overhead": false,
+      "blocked_by_support": false,
+      "already_extended": false,
+      "actionable_now": true
+    },
+    "notes": {
+      "quality_flags": ["15m_reclaim_confirmed"],
+      "blocking_factors": []
+    }
+  }
+}

@@ -8,6 +8,44 @@ const MAX_TRADES = 20;
 const CHART_API = KNOWN_PATHS.chartApi;
 const BARS_PATH = KNOWN_PATHS.mainSeriesBars;
 
+function normalizeUnixSeconds(value) {
+  if (value === undefined || value === null || value === '') return undefined;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return undefined;
+  // Accept both seconds and milliseconds inputs.
+  return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+}
+
+function getEtDateTimeParts(unixSeconds) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date(unixSeconds * 1000));
+
+  const values = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') values[p.type] = p.value;
+  }
+
+  return {
+    date: `${values.year}-${values.month}-${values.day}`,
+    time: `${values.hour}:${values.minute}:${values.second}`,
+  };
+}
+
+function findEtBar(bars, etDate, etTime) {
+  return bars.find((b) => {
+    const et = getEtDateTimeParts(b.time);
+    return et.date === etDate && et.time === etTime;
+  });
+}
+
 function buildGraphicsJS(collectionName, mapKey, filter) {
   return `
     (function() {
@@ -59,8 +97,10 @@ function buildGraphicsJS(collectionName, mapKey, filter) {
   `;
 }
 
-export async function getOhlcv({ count, summary } = {}) {
+export async function getOhlcv({ count, summary, from, to } = {}) {
   const limit = Math.min(count || 100, MAX_OHLCV_BARS);
+  const fromSec = normalizeUnixSeconds(from);
+  const toSec = normalizeUnixSeconds(to);
   let data;
   try {
     data = await evaluate(`
@@ -83,8 +123,26 @@ export async function getOhlcv({ count, summary } = {}) {
     throw new Error('Could not extract OHLCV data. The chart may still be loading.');
   }
 
+  let bars = data.bars;
+  if (fromSec !== undefined || toSec !== undefined) {
+    bars = bars.filter((b) => {
+      if (fromSec !== undefined && b.time < fromSec) return false;
+      if (toSec !== undefined && b.time > toSec) return false;
+      return true;
+    });
+  }
+
   if (summary) {
-    const bars = data.bars;
+    if (bars.length === 0) {
+      return {
+        success: true,
+        bar_count: 0,
+        total_available: data.total_bars,
+        source: data.source,
+        requested_window: { from: fromSec ?? null, to: toSec ?? null },
+        note: 'No bars matched the requested time window in currently loaded history.',
+      };
+    }
     const highs = bars.map(b => b.high);
     const lows = bars.map(b => b.low);
     const volumes = bars.map(b => b.volume);
@@ -100,10 +158,69 @@ export async function getOhlcv({ count, summary } = {}) {
       change_pct: Math.round(((last.close - first.open) / first.open) * 10000) / 100 + '%',
       avg_volume: Math.round(volumes.reduce((a, b) => a + b, 0) / volumes.length),
       last_5_bars: bars.slice(-5),
+      requested_window: { from: fromSec ?? null, to: toSec ?? null },
     };
   }
 
-  return { success: true, bar_count: data.bars.length, total_available: data.total_bars, source: data.source, bars: data.bars };
+  return {
+    success: true,
+    bar_count: bars.length,
+    total_available: data.total_bars,
+    source: data.source,
+    requested_window: { from: fromSec ?? null, to: toSec ?? null },
+    bars,
+  };
+}
+
+export async function getFirst2mConfirmation({ date, side } = {}) {
+  if (!date) {
+    throw new Error('date is required (YYYY-MM-DD).');
+  }
+
+  const resolvedSide = String(side || 'LONG').toUpperCase();
+  if (resolvedSide !== 'LONG' && resolvedSide !== 'SHORT') {
+    throw new Error('side must be LONG or SHORT');
+  }
+
+  const ohlcv = await getOhlcv({ count: MAX_OHLCV_BARS });
+  const bars = ohlcv.bars || [];
+
+  const orbWindow = bars.filter((b) => {
+    const et = getEtDateTimeParts(b.time);
+    return et.date === date && (et.time === '09:30:00' || et.time === '09:31:00' || et.time === '09:32:00' || et.time === '09:33:00' || et.time === '09:34:00' || et.time === '09:35:00' || et.time === '09:36:00' || et.time === '09:37:00' || et.time === '09:38:00' || et.time === '09:39:00' || et.time === '09:40:00' || et.time === '09:41:00' || et.time === '09:42:00' || et.time === '09:43:00' || et.time === '09:44:00');
+  });
+
+  const orbHigh = orbWindow.length > 0 ? Math.max(...orbWindow.map((b) => b.high)) : null;
+  const orbLow = orbWindow.length > 0 ? Math.min(...orbWindow.map((b) => b.low)) : null;
+  const bar0947 = findEtBar(bars, date, '09:47:00');
+
+  const confirmation = {
+    bar_start: '09:45:00 ET',
+    bar_end: '09:47:00 ET',
+    orb_high: orbHigh,
+    orb_low: orbLow,
+    close_0947: bar0947 ? bar0947.close : null,
+    evaluated: !!(bar0947 && orbHigh !== null && orbLow !== null),
+    result: null,
+  };
+
+  if (confirmation.evaluated) {
+    confirmation.result = resolvedSide === 'LONG'
+      ? confirmation.close_0947 > confirmation.orb_high
+      : confirmation.close_0947 < confirmation.orb_low;
+  }
+
+  return {
+    success: true,
+    date,
+    side: resolvedSide,
+    has_2m_confirmation: confirmation.evaluated ? confirmation.result : false,
+    decision_basis: confirmation.evaluated ? 'RULE_EVALUATION' : 'DATA_LIMITATION',
+    reason: confirmation.evaluated
+      ? '2m confirmation evaluated from 09:47 close versus 09:45 price.'
+      : '2m confirmation not evaluated due to missing required bar',
+    confirmation_2m: confirmation,
+  };
 }
 
 export async function getIndicator({ entity_id }) {

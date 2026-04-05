@@ -11,10 +11,14 @@ register('ohlcv', {
   options: {
     count: { type: 'string', short: 'n', description: 'Number of bars (default 100, max 500)' },
     summary: { type: 'boolean', short: 's', description: 'Return summary stats instead of all bars' },
+    from: { type: 'string', description: 'Start unix timestamp (seconds or ms)' },
+    to: { type: 'string', description: 'End unix timestamp (seconds or ms)' },
   },
   handler: (opts) => core.getOhlcv({
     count: opts.count ? Number(opts.count) : undefined,
     summary: opts.summary,
+    from: opts.from,
+    to: opts.to,
   }),
 });
 
@@ -82,6 +86,17 @@ register('data', {
       handler: (opts, positionals) => {
         if (!positionals[0]) throw new Error('Entity ID required. Usage: tv data indicator eFu1Ot');
         return core.getIndicator({ entity_id: positionals[0] });
+      },
+    }],
+    ['first2m', {
+      description: 'Evaluate 2m confirmation using 09:47 close vs ORB boundary (LONG: orb_high, SHORT: orb_low)',
+      options: {
+        date: { type: 'string', short: 'd', description: 'Trading date in YYYY-MM-DD (required)' },
+        side: { type: 'string', description: 'LONG or SHORT (default LONG)' },
+      },
+      handler: (opts) => {
+        if (!opts.date) throw new Error('Date required. Usage: tv data first2m --date 2026-04-02 --side LONG');
+        return core.getFirst2mConfirmation({ date: opts.date, side: opts.side || 'LONG' });
       },
     }],
   ]),
